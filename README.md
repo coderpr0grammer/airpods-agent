@@ -4,6 +4,25 @@ A macOS command-line companion that lets you talk to a coding agent through AirP
 
 It registers as the current macOS Now Playing app, listens for AirPods / headphone remote commands, records push-to-talk audio, transcribes it, sends the text to Codex or Claude, posts a notification when the agent is done, and speaks the agent response through the current macOS output device.
 
+## Install
+
+macOS only. Requires the Xcode Command Line Tools (`xcode-select --install`) and the `claude` and/or `codex` CLI you want to drive.
+
+One line:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/coderpr0grammer/airpods-agent/main/scripts/install.sh | bash
+```
+
+This clones the source, builds a release binary, and installs `airpods-agent`, `airpods-codex`, and `airpods-claude` into `~/.local/bin`. If that directory is not on your `PATH`, the installer prints the line to add.
+
+From a checkout instead:
+
+```sh
+git clone https://github.com/coderpr0grammer/airpods-agent && cd airpods-agent
+scripts/install.sh
+```
+
 ## What works today
 
 - AirPods stem / play-pause toggles recording through `MPRemoteCommandCenter` when AirPods Agent is the active Now Playing target.

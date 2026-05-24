@@ -1,8 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Install AirPods Agent. Works two ways:
+#   * From a checkout:  scripts/install.sh
+#   * Piped from curl:  curl -fsSL .../install.sh | bash   (clones the repo)
+
+REPO_URL="${AIRPODS_AGENT_REPO:-https://github.com/coderpr0grammer/airpods-agent.git}"
 BIN_DIR="${AIRPODS_AGENT_BIN_DIR:-"$HOME/.local/bin"}"
+
+command -v swift >/dev/null 2>&1 || {
+  echo "error: 'swift' not found. Install the Xcode Command Line Tools first:" >&2
+  echo "  xcode-select --install" >&2
+  exit 1
+}
+
+# Resolve the source root. When this file runs from a checkout the repo is one
+# level up. When piped from curl there is no checkout, so clone into a cache dir.
+SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
+if [ -n "$SCRIPT_SOURCE" ] && [ -f "$SCRIPT_SOURCE" ]; then
+  ROOT="$(cd "$(dirname "$SCRIPT_SOURCE")/.." && pwd)"
+else
+  ROOT=""
+fi
+
+if [ -z "$ROOT" ] || [ ! -f "$ROOT/Package.swift" ]; then
+  command -v git >/dev/null 2>&1 || {
+    echo "error: 'git' is required to fetch the source." >&2
+    exit 1
+  }
+  ROOT="${AIRPODS_AGENT_SRC_DIR:-"$HOME/.cache/airpods-agent/src"}"
+  echo "Fetching AirPods Agent source into $ROOT ..."
+  if [ -d "$ROOT/.git" ]; then
+    git -C "$ROOT" pull --ff-only
+  else
+    mkdir -p "$(dirname "$ROOT")"
+    git clone --depth 1 "$REPO_URL" "$ROOT"
+  fi
+fi
+
 RELEASE_BIN="$ROOT/.build/release/airpods-agent"
 
 swift build -c release --package-path "$ROOT"
@@ -111,3 +146,12 @@ Try:
   airpods-codex
   airpods-claude
 EOF
+
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *)
+    echo
+    echo "Note: $BIN_DIR is not on your PATH. Add this line to your shell profile:"
+    echo "  export PATH=\"$BIN_DIR:\$PATH\""
+    ;;
+esac
