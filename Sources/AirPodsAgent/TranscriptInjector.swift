@@ -42,6 +42,27 @@ struct TranscriptInjector {
         }
     }
 
+    /// Press a single number key to choose an option in an on-screen menu such
+    /// as Claude Code's permission prompt, which selects and confirms on a
+    /// digit press. Unlike `inject`, this drives the TUI directly instead of
+    /// pasting text, which a menu would ignore.
+    static func selectOption(_ number: Int, targetBundleID: String?) throws {
+        // ANSI virtual key codes for the top-row digits 1...9.
+        let digitKeyCodes: [Int: CGKeyCode] = [
+            1: 18, 2: 19, 3: 20, 4: 21, 5: 23, 6: 22, 7: 26, 8: 28, 9: 25
+        ]
+        guard let keyCode = digitKeyCodes[number] else {
+            throw AirPodsAgentError.runtime("Unsupported prompt option \(number).")
+        }
+
+        if let targetBundleID,
+           NSWorkspace.shared.frontmostApplication?.bundleIdentifier != targetBundleID {
+            throw AirPodsAgentError.runtime("Skipped option selection because the frontmost app is \(frontmostApplicationDescription()), not \(targetBundleID).")
+        }
+
+        try postKey(keyCode: keyCode, flags: [])
+    }
+
     private static func postKey(keyCode: CGKeyCode, flags: CGEventFlags) throws {
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) else {

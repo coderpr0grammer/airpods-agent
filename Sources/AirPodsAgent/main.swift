@@ -54,6 +54,9 @@ final class AirPodsAgent {
     private var outputWatchTimer: DispatchSourceTimer?
     private var outputWatchOffset: UInt64 = 0
     private var outputWatchBuffer = ""
+    private var awaitingPromptSelection = false
+    private var promptSelectionStartedAt: Date?
+    private let promptSelectionTimeout: TimeInterval = 60
 
     init(config: Config) {
         self.config = config
@@ -352,6 +355,10 @@ final class AirPodsAgent {
         isBusy = false
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if config.injectTranscripts {
+            if handlePromptSelectionIfNeeded(trimmed) {
+                startRecordingIfNeededForVoiceMode()
+                return
+            }
             do {
                 try TranscriptInjector.inject(trimmed, targetBundleID: injectionTargetBundleID)
                 print("Injected transcript.")
@@ -371,6 +378,82 @@ final class AirPodsAgent {
         interruptedSpeechChunks = nil
         interruptedSpeechResumeIndex = 0
         submitText(trimmed)
+    }
+
+    /// While an on-screen menu (e.g. a Claude Code permission prompt) is
+    /// waiting, turn the spoken transcript into a single menu keystroke instead
+    /// of pasting it as text. Returns true when the input was consumed as a
+    /// selection; false to let it fall through to normal injection.
+    private func handlePromptSelectionIfNeeded(_ text: String) -> Bool {
+        guard awaitingPromptSelection else { return false }
+
+        if let startedAt = promptSelectionStartedAt,
+           Date().timeIntervalSince(startedAt) > promptSelectionTimeout {
+            awaitingPromptSelection = false
+            promptSelectionStartedAt = nil
+            return false
+        }
+
+        guard let option = Self.parsePromptSelection(text) else {
+            // Not a recognizable choice; let the user dictate a custom answer.
+            return false
+        }
+
+        do {
+            try TranscriptInjector.selectOption(option, targetBundleID: injectionTargetBundleID)
+            awaitingPromptSelection = false
+            promptSelectionStartedAt = nil
+            print("Selected prompt option \(option).")
+            let word = Self.optionWord(option)
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                self?.speaker.speak("Okay, option \(word).")
+            }
+            return true
+        } catch {
+            print("Prompt option selection failed: \(error)")
+            return false
+        }
+    }
+
+    /// Map a spoken phrase to a menu option number (1, 2, or 3), accepting both
+    /// explicit numbers/ordinals and the natural-language answers people give to
+    /// the standard "allow / allow and remember / decline" permission prompt.
+    private static func parsePromptSelection(_ text: String) -> Int? {
+        let normalized = text.lowercased()
+        guard !normalized.isEmpty else { return nil }
+
+        if matches(normalized, ["three", "third", "option 3", "number 3", "3"]) { return 3 }
+        if matches(normalized, ["two", "second", "option 2", "number 2", "2"]) { return 2 }
+        if matches(normalized, ["one", "first", "option 1", "number 1", "1"]) { return 1 }
+
+        if matches(normalized, ["don't ask", "dont ask", "always", "remember", "allow all", "yes and"]) { return 2 }
+        if matches(normalized, ["no", "nope", "deny", "reject", "cancel", "decline", "do not", "stop"]) { return 3 }
+        if matches(normalized, ["yes", "yeah", "yep", "sure", "approve", "allow", "okay", "ok", "proceed", "go ahead", "do it", "accept", "confirm"]) { return 1 }
+
+        return nil
+    }
+
+    /// Whole-word match for single tokens (so "no" does not match "now"), and
+    /// substring match for multi-word phrases like "don't ask".
+    private static func matches(_ text: String, _ needles: [String]) -> Bool {
+        let words = Set(text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+        for needle in needles {
+            if needle.contains(" ") {
+                if text.contains(needle) { return true }
+            } else if words.contains(needle) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func optionWord(_ number: Int) -> String {
+        switch number {
+        case 1: return "one"
+        case 2: return "two"
+        case 3: return "three"
+        default: return "\(number)"
+        }
     }
 
     private func isContinueCommand(_ text: String) -> Bool {
@@ -514,6 +597,16 @@ final class AirPodsAgent {
               let record = try? JSONDecoder().decode(SpokenOutputRecord.self, from: data),
               !record.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return
+        }
+
+        if record.isPrompt {
+            awaitingPromptSelection = true
+            promptSelectionStartedAt = Date()
+            print("Awaiting voice selection for on-screen prompt.")
+        } else {
+            // Any other event means an earlier prompt is no longer waiting.
+            awaitingPromptSelection = false
+            promptSelectionStartedAt = nil
         }
 
         print("Speaking Claude output.")

@@ -3,11 +3,8 @@ import Foundation
 struct ClaudeStopHook {
     static func appendEventMessage(to outputPath: String) throws {
         let input = FileHandle.standardInput.readDataToEndOfFile()
-        let message = extractSpokenMessage(from: input)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if !message.isEmpty {
-            let record = SpokenOutputRecord(message: message)
+        if let record = spokenRecord(from: input) {
             let data = try JSONEncoder().encode(record)
             let url = URL(fileURLWithPath: NSString(string: outputPath).expandingTildeInPath)
             if !FileManager.default.fileExists(atPath: url.path) {
@@ -23,23 +20,44 @@ struct ClaudeStopHook {
         print(#"{"suppressOutput":true}"#)
     }
 
-    private static func extractSpokenMessage(from data: Data) -> String {
+    private static func spokenRecord(from data: Data) -> SpokenOutputRecord? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return ""
+            return nil
         }
         let eventName = json["hook_event_name"] as? String ?? ""
         switch eventName {
         case "Stop", "SubagentStop":
-            return json["last_assistant_message"] as? String ?? ""
+            return speech(json["last_assistant_message"] as? String ?? "")
         case "Notification":
-            return json["message"] as? String ?? ""
+            return notificationRecord(json["message"] as? String ?? "")
         case "PreToolUse":
-            return preToolUseMessage(json)
+            return speech(preToolUseMessage(json))
         case "PostToolUse":
-            return postToolUseMessage(json)
+            return speech(postToolUseMessage(json))
         default:
-            return ""
+            return nil
         }
+    }
+
+    private static func speech(_ text: String) -> SpokenOutputRecord? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return SpokenOutputRecord(message: trimmed)
+    }
+
+    /// Claude Code fires a Notification hook when it needs permission to use a
+    /// tool. That event carries the message ("Claude needs your permission to
+    /// use Bash") but not the numbered options, which are drawn only in the
+    /// TUI. We append a spoken guide for the standard permission menu and tag
+    /// the record so the sidecar knows the next voice input is a menu choice.
+    private static func notificationRecord(_ message: String) -> SpokenOutputRecord? {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.localizedCaseInsensitiveContains("permission") {
+            let spoken = "\(trimmed). Say one to allow, two to allow and not ask again, or three to decline."
+            return SpokenOutputRecord(message: spoken, kind: "prompt")
+        }
+        return SpokenOutputRecord(message: trimmed)
     }
 
     private static func preToolUseMessage(_ json: [String: Any]) -> String {
@@ -116,4 +134,8 @@ struct ClaudeStopHook {
 
 struct SpokenOutputRecord: Codable {
     let message: String
+    /// "prompt" for an on-screen menu awaiting a selection; nil/"speech" otherwise.
+    var kind: String? = nil
+
+    var isPrompt: Bool { kind == "prompt" }
 }
